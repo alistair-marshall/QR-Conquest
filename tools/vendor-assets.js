@@ -3,7 +3,11 @@
  * into static/libs, which is what index.html actually loads. The copies are
  * committed so the app never needs a CDN (or a build step) to run.
  *
- * Usage: npm run vendor   (copies the libraries, then rebuilds tailwind.css)
+ * Lucide is not copied whole: tools/build-icons.js builds just the icons the
+ * app uses into static/libs/lucide-icons.js.
+ *
+ * Usage: npm run vendor   (copies the libraries, then rebuilds tailwind.css
+ *                          and lucide-icons.js)
  */
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +18,6 @@ const libs = path.join(root, 'static', 'libs');
 const files = [
   ['leaflet/dist/leaflet.js', 'leaflet.js'],
   ['leaflet/dist/leaflet.css', 'leaflet.css'],
-  ['lucide/dist/umd/lucide.min.js', 'lucide.min.js'],
   ['qrcodejs/qrcode.min.js', 'qrcode.min.js']
 ];
 

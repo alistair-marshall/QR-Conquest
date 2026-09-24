@@ -1190,6 +1190,13 @@ function renderQRScanner() {
         constraints.video.deviceId = { exact: deviceId };
       }
 
+      // A browser without BarcodeDetector (Safari, for one) scans with jsQR.
+      // Fetch it while the camera starts - and while the player answers the
+      // permission prompt - rather than only once the video is running.
+      if (!('BarcodeDetector' in window)) {
+        loadJsQRLibrary().catch(() => {});
+      }
+
       // Get camera stream
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
 
@@ -1250,25 +1257,18 @@ function renderQRScanner() {
       const barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
 
       const videoElement = document.getElementById('qr-video');
-      const canvasElement = document.getElementById('qr-canvas');
 
-      if (!videoElement || !canvasElement) return;
+      if (!videoElement) return;
 
       const scanFrame = async () => {
         if (!scanning || generation !== scannerGeneration) return;
 
         if (videoElement.readyState === videoElement.HAVE_ENOUGH_DATA) {
-          // Set canvas dimensions to match video
-          canvasElement.width = videoElement.videoWidth;
-          canvasElement.height = videoElement.videoHeight;
-
-          // Draw video frame to canvas
-          const context = canvasElement.getContext('2d');
-          context.drawImage(videoElement, 0, 0, canvasElement.width, canvasElement.height);
-
           try {
-            // Detect QR codes in the current frame
-            const barcodes = await barcodeDetector.detect(canvasElement);
+            // Detect QR codes in the current frame. The detector reads the
+            // video directly - copying each frame to a canvas first cost a
+            // full-resolution draw per frame for nothing.
+            const barcodes = await barcodeDetector.detect(videoElement);
 
             if (barcodes.length > 0) {
               // QR code found
@@ -1309,16 +1309,18 @@ function renderQRScanner() {
 
     setStatusMessage('Loading QR scanner...');
 
-    // Create script element to load jsQR
-    const script = document.createElement('script');
-    script.src = window.assetUrl('/libs/jsQR.js');
-    script.onload = () => scanWithJsQR(generation);
-    script.onerror = () => {
-      setStatusMessage('Failed to load QR scanner library', 'error');
-    };
-
-    document.head.appendChild(script);
+    loadJsQRLibrary().then(
+      () => scanWithJsQR(generation),
+      () => setStatusMessage('Failed to load QR scanner library', 'error')
+    );
   }
+
+  // jsQR decodes on the main thread, so a full 1280x720 frame on every
+  // animation frame kept the phone busy enough to make the page stutter. A
+  // frame no larger than this is plenty for a code held up to the camera, and
+  // a few scans a second finds one as quickly as a person can steady it.
+  const JSQR_MAX_FRAME_SIZE = 800;
+  const JSQR_SCAN_INTERVAL_MS = 100;
 
   // Scan using the jsQR library
   function scanWithJsQR(generation) {
@@ -1327,17 +1329,34 @@ function renderQRScanner() {
 
     if (!videoElement || !canvasElement) return;
 
-    const scanFrame = () => {
+    // Read back on every scan, so ask for a canvas kept in CPU memory
+    const context = canvasElement.getContext('2d', { willReadFrequently: true });
+    let lastScan = 0;
+
+    const scanFrame = (now) => {
       if (!scanning || generation !== scannerGeneration) return;
 
+      if (now - lastScan < JSQR_SCAN_INTERVAL_MS) {
+        requestAnimationFrame(scanFrame);
+        return;
+      }
+      lastScan = now;
+
       if (videoElement.readyState === videoElement.HAVE_ENOUGH_DATA) {
-        // Set canvas dimensions to match video
-        canvasElement.width = videoElement.videoWidth;
-        canvasElement.height = videoElement.videoHeight;
+        // Scale the frame down to fit, keeping its shape
+        const scale = Math.min(1, JSQR_MAX_FRAME_SIZE /
+          Math.max(videoElement.videoWidth, videoElement.videoHeight));
+        const width = Math.round(videoElement.videoWidth * scale);
+        const height = Math.round(videoElement.videoHeight * scale);
+
+        // Resizing a canvas reallocates it, so only when the size changes
+        if (canvasElement.width !== width || canvasElement.height !== height) {
+          canvasElement.width = width;
+          canvasElement.height = height;
+        }
 
         // Draw video frame to canvas
-        const context = canvasElement.getContext('2d');
-        context.drawImage(videoElement, 0, 0, canvasElement.width, canvasElement.height);
+        context.drawImage(videoElement, 0, 0, width, height);
 
         // Get image data from canvas
         const imageData = context.getImageData(0, 0, canvasElement.width, canvasElement.height);
@@ -1364,10 +1383,35 @@ function renderQRScanner() {
       requestAnimationFrame(scanFrame);
     };
 
-    scanFrame();
+    // Through requestAnimationFrame, so the first call has a timestamp too
+    requestAnimationFrame(scanFrame);
   }
 
   return container;
+}
+
+// The jsQR library, fetched once however many scanners ask for it
+let jsQRLibraryPromise = null;
+
+function loadJsQRLibrary() {
+  if (window.jsQR) return Promise.resolve();
+
+  if (!jsQRLibraryPromise) {
+    jsQRLibraryPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = window.assetUrl('/libs/jsQR.js');
+      script.onload = resolve;
+      script.onerror = () => {
+        // Let the next scanner try again
+        jsQRLibraryPromise = null;
+        script.remove();
+        reject(new Error('Failed to load QR scanner library'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+
+  return jsQRLibraryPromise;
 }
 
 // =============================================================================
@@ -1421,7 +1465,10 @@ function initGameMap() {
   gameMapInstance = L.map(mapElement);
 
   // Add OpenStreetMap tile layer
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  // One host, not the a/b/c subdomains: OpenStreetMap serves tiles over
+  // HTTP/2, where one connection carries every tile, and each extra host is
+  // another DNS lookup and TLS handshake on the phone's mobile data
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
   }).addTo(gameMapInstance);
@@ -1537,6 +1584,9 @@ function updateMapMarkers() {
 
   // Track which bases we've processed
   const processedBaseIds = new Set();
+  const markersByBaseId = new Map(
+    gameMapInstance.baseMarkers.map(marker => [marker.baseId, marker])
+  );
 
   const bonusRoundActive = appState.gameData.status === 'bonus';
 
@@ -1563,7 +1613,7 @@ function updateMapMarkers() {
     const latLng = [base.lat, base.lng];
 
     // Find existing marker for this base
-    let existingMarker = gameMapInstance.baseMarkers.find(m => m.baseId === base.id);
+    let existingMarker = markersByBaseId.get(base.id);
 
     // Determine marker colour and popup content
     let markerColor;
@@ -1687,10 +1737,21 @@ function updateOwnPositionMarker() {
     (typeof accuracy === 'number' ? `<br>Accuracy: ±${accuracy.toFixed(0)}m` : '') +
     (typeof heading === 'number' && !isNaN(heading) ? '' : '<br>Start moving to show your direction');
 
+  // Rounded to whole degrees: a sub-degree change is not visible, and each
+  // setIcon replaces the marker's DOM element
+  const iconKey = typeof heading === 'number' && !isNaN(heading) ? Math.round(heading) : 'none';
+
   if (gameMapInstance.ownPositionMarker) {
-    gameMapInstance.ownPositionMarker.setLatLng(latLng);
-    gameMapInstance.ownPositionMarker.setIcon(createOwnPositionIcon(heading));
-    gameMapInstance.ownPositionMarker.getPopup().setContent(popupContent);
+    const marker = gameMapInstance.ownPositionMarker;
+    marker.setLatLng(latLng);
+    if (marker.iconKey !== iconKey) {
+      marker.setIcon(createOwnPositionIcon(heading));
+      marker.iconKey = iconKey;
+    }
+    if (marker.popupContent !== popupContent) {
+      marker.getPopup().setContent(popupContent);
+      marker.popupContent = popupContent;
+    }
     return;
   }
 
@@ -1702,6 +1763,8 @@ function updateOwnPositionMarker() {
   }).addTo(gameMapInstance);
 
   marker.bindPopup(popupContent);
+  marker.iconKey = iconKey;
+  marker.popupContent = popupContent;
   gameMapInstance.ownPositionMarker = marker;
 }
 
@@ -1788,6 +1851,9 @@ function updatePlayerPositionMarkers() {
   const show = authState.isHost && showPlayerPositions();
   const positions = (show && appState.playerPositions) ? appState.playerPositions : [];
   const seenPlayerIds = new Set();
+  const markersByPlayerId = new Map(
+    gameMapInstance.playerPositionMarkers.map(marker => [marker.playerId, marker])
+  );
 
   positions.forEach(entry => {
     if (typeof entry.lat !== 'number' || typeof entry.lng !== 'number') return;
@@ -1799,12 +1865,16 @@ function updatePlayerPositionMarkers() {
       (Math.floor(Date.now() / 1000) - entry.timestamp) > STALE_POSITION_SECONDS;
     const popupContent = buildPlayerPopup(entry);
 
-    const existingMarker = gameMapInstance.playerPositionMarkers
-      .find(m => m.playerId === entry.playerId);
+    const existingMarker = markersByPlayerId.get(entry.playerId);
+    // setIcon replaces the pin's DOM element, so only when it looks different
+    const iconKey = `${entry.teamColor}|${stale}`;
 
     if (existingMarker) {
       existingMarker.setLatLng(latLng);
-      existingMarker.setIcon(createPlayerPinIcon(entry.teamColor, stale));
+      if (existingMarker.iconKey !== iconKey) {
+        existingMarker.setIcon(createPlayerPinIcon(entry.teamColor, stale));
+        existingMarker.iconKey = iconKey;
+      }
       existingMarker.getPopup().setContent(popupContent);
     } else {
       const marker = L.marker(latLng, {
@@ -1815,6 +1885,7 @@ function updatePlayerPositionMarkers() {
 
       marker.bindPopup(popupContent);
       marker.playerId = entry.playerId;
+      marker.iconKey = iconKey;
       gameMapInstance.playerPositionMarkers.push(marker);
     }
   });
@@ -2215,39 +2286,47 @@ function updateGPSStatusDisplay() {
 
   const { status, accuracy } = appState.gps;
 
-  // Clear existing classes
-  statusElement.className = 'text-xs px-2 py-1 rounded-full flex items-center';
-
+  let statusClasses = '';
   let statusText = '';
   let statusIcon = '';
 
   switch (status) {
     case 'getting':
-      statusElement.className += ' bg-blue-100 text-blue-700';
+      statusClasses = ' bg-blue-100 text-blue-700';
       statusText = 'Getting GPS...';
       statusIcon = 'loader-2';
       break;
     case 'ready':
-      statusElement.className += ' bg-green-100 text-green-700';
+      statusClasses = ' bg-green-100 text-green-700';
       statusText = `GPS Ready (±${accuracy.toFixed(0)}m)`;
       statusIcon = 'navigation';
       break;
     case 'poor':
-      statusElement.className += ' bg-amber-100 text-amber-700';
+      statusClasses = ' bg-amber-100 text-amber-700';
       statusText = `Poor GPS (±${accuracy.toFixed(0)}m)`;
       statusIcon = 'navigation';
       break;
     case 'error':
-      statusElement.className += ' bg-red-100 text-red-700';
+      statusClasses = ' bg-red-100 text-red-700';
       statusText = 'GPS Error';
       statusIcon = 'navigation-off';
       break;
     case 'inactive':
     default:
+      statusElement.className = 'text-xs px-2 py-1 rounded-full flex items-center';
       statusElement.style.display = 'none';
+      delete statusElement.dataset.shown;
       return;
   }
 
+  // This runs on every GPS fix - several a second on some phones - and the
+  // pill usually says exactly what it said last time. Leave it alone then,
+  // rather than rebuilding it and its icon, which also restarts the spinner.
+  const shown = `${status}|${statusText}`;
+  if (statusElement.dataset.shown === shown) return;
+  statusElement.dataset.shown = shown;
+
+  statusElement.className = 'text-xs px-2 py-1 rounded-full flex items-center' + statusClasses;
   statusElement.style.display = 'flex';
   statusElement.innerHTML = `
     <i data-lucide="${statusIcon}" class="w-3 h-3 mr-1 ${status === 'getting' ? 'animate-spin' : ''}"></i>
@@ -3085,8 +3164,6 @@ function startCooldownBannerMonitoring() {
   cooldownBannerInterval = setInterval(updateCooldownBannerUI, 1000);
 }
 
-// Initialize online status monitoring
-document.addEventListener('DOMContentLoaded', setupOnlineStatusMonitoring);
 
 // =============================================================================
 // ANNOUNCEMENTS PANEL

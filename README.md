@@ -498,6 +498,15 @@ libraries - carries a `?v=` stamp taken from the newest modification time
 under `static/`. A deploy changes that stamp, so the next page load asks for
 new files rather than reusing whatever the browser already has.
 
+Because a stamped URL never names different content, the app serves those
+files with `Cache-Control: public, max-age=31536000, immutable`: once a
+browser has them it uses its own copies until the next deploy, without asking
+the server whether they have changed. Scripts, stylesheets and other text
+assets are also sent gzip-compressed to any browser that accepts it, which
+takes them to around a quarter of their size; each file is compressed once and
+kept in memory until it changes. (If a front server such as nginx serves
+`static/` itself, give it the same treatment there.)
+
 This matters because the app is a long-lived page on phones that are rarely
 closed: without the stamp a host could sit on a months-old `core.js`, calling
 endpoints the server has since moved, and see an unexplained error rather than
@@ -522,7 +531,7 @@ still takes nothing more than Python and `flask_app.py`.
 |---------|-------------|---------|
 | Tailwind CSS | `static/libs/tailwind.css` (prebuilt) | 3.4.19 |
 | Leaflet | `static/libs/leaflet.js`, `leaflet.css`, `images/` | 1.9.4 |
-| Lucide icons | `static/libs/lucide.min.js` | 1.34.0 |
+| Lucide icons | `static/libs/lucide-icons.js` (generated subset) | 1.34.0 |
 | QRCode.js | `static/libs/qrcode.min.js` | 1.0.0 |
 | jsQR | `static/libs/jsQR.js` | vendored previously |
 
@@ -540,7 +549,25 @@ The build scans `static/*.html`, `static/*.js` and
 so a class must appear as a literal string somewhere in the source. Team
 colours are additionally safelisted, because they are stored per team in the
 database. To upgrade a library, bump its version in `package.json` and run
-`npm run vendor`, which recopies the files and rebuilds the stylesheet.
+`npm run vendor`, which recopies the files and rebuilds the stylesheet and the
+icons.
+
+Lucide is not vendored whole. The full library is over 400 KB and the app uses
+a few dozen of its icons, so `tools/build-icons.js` writes just those into
+`static/libs/lucide-icons.js`, alongside a small `lucide.createIcons()` that
+draws them the way Lucide does. It finds icons the way the Tailwind build finds
+classes - any string literal in `static/*.js` or `static/*.html` that names a
+Lucide icon - so write icon names out in full rather than building them up at
+runtime. **After using a new icon, rebuild the subset:**
+
+```bash
+npm run build:icons
+```
+
+An icon missing from the subset logs a warning in the browser console naming
+it. The generated `createIcons()` also only draws placeholders that have not
+been drawn yet, where Lucide's own redraws every icon on the page each time it
+is called.
 
 ### App icon
 

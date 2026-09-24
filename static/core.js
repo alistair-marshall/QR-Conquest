@@ -1082,7 +1082,10 @@ function startPlayerPositionPolling() {
   if (playerPositionPollingInterval) return;
 
   fetchPlayerPositions();
-  playerPositionPollingInterval = setInterval(fetchPlayerPositions, 15000);
+  playerPositionPollingInterval = setInterval(function () {
+    if (document.hidden) return;
+    fetchPlayerPositions();
+  }, 15000);
   console.log('Player position polling started');
 }
 
@@ -1201,8 +1204,36 @@ async function fetchGameData(gameId) {
   }
 }
 
-// Fetch scores and game updates
-async function fetchGameUpdates() {
+// The game update request on the wire, if there is one, and a follow-up
+// queued behind it
+let gameUpdatesInFlight = null;
+let gameUpdatesQueued = null;
+
+// Fetch scores and game updates. A capture broadcast, the poll and the
+// player's own answer can all ask within the same moment; rather than send a
+// request for each, overlapping on a slow connection, a call made while one is
+// in flight waits for it and then runs one more - the running one may have
+// left before whatever prompted the call. Every caller in the meantime shares
+// that follow-up, and each resolves once data at least that fresh is in.
+function fetchGameUpdates() {
+  if (!gameUpdatesInFlight) {
+    gameUpdatesInFlight = requestGameUpdates().finally(function () {
+      gameUpdatesInFlight = null;
+    });
+    return gameUpdatesInFlight;
+  }
+
+  if (!gameUpdatesQueued) {
+    gameUpdatesQueued = gameUpdatesInFlight.then(function () {
+      gameUpdatesQueued = null;
+      return fetchGameUpdates();
+    });
+  }
+
+  return gameUpdatesQueued;
+}
+
+async function requestGameUpdates() {
   if (!appState.gameData.id) return;
 
   try {
@@ -1320,8 +1351,13 @@ function startScorePolling() {
       clearInterval(scorePollingInterval);
     }
 
-    // Set up polling every 5 seconds
-    scorePollingInterval = setInterval(fetchGameUpdates, 5000);
+    // Set up polling every 5 seconds. A tick that finds the last one still
+    // waiting on a slow connection is skipped rather than stacked behind it,
+    // and so is one while the page is out of sight.
+    scorePollingInterval = setInterval(function () {
+      if (document.hidden || gameUpdatesInFlight) return;
+      fetchGameUpdates();
+    }, 5000);
     console.log('Game updates polling started');
 
     // Open the live event socket alongside polling
@@ -1641,6 +1677,7 @@ function startAnnouncementPolling() {
       stopAnnouncementPolling();
       return;
     }
+    if (document.hidden) return;
     fetchAnnouncements();
   }, ANNOUNCEMENT_POLL_INTERVAL_MS);
   console.log('Announcement polling started');
@@ -1653,6 +1690,19 @@ function stopAnnouncementPolling() {
     console.log('Announcement polling stopped');
   }
 }
+
+// The polls above sit out while the page is hidden - a phone in a pocket, the
+// app in the background, another tab - which is most of a game for some
+// players, and on a host answering one request at a time every one of those
+// requests queued ahead of the players who are looking. Back in view, each
+// catches up at once rather than on its next tick.
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) return;
+
+  if (scorePollingInterval) fetchGameUpdates();
+  if (announcementPollingInterval) fetchAnnouncements();
+  if (playerPositionPollingInterval) fetchPlayerPositions();
+});
 
 
 // =============================================================================
