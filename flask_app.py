@@ -4761,6 +4761,14 @@ def serve_static_asset(path):
 @app.route('/<path:path>')
 def serve(path):
     if path not in ("", "index.html") and os.path.exists(app.static_folder + '/' + path):
+        # A directory under static/ is served by its index.html - the QR code
+        # generator lives at /code-generator/, and send_from_directory alone
+        # answers a directory with a 404
+        if os.path.isdir(app.static_folder + '/' + path):
+            index = path.rstrip('/') + '/index.html'
+            if os.path.exists(app.static_folder + '/' + index):
+                return serve_static_asset(index)
+            return render_index()
         return serve_static_asset(path)
     else:
         return render_index()
