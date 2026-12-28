@@ -1,6 +1,9 @@
 from flask import Flask, request, jsonify, send_from_directory, Response
 from flask_sock import Sock
+from werkzeug.security import safe_join
+import gzip
 import hmac
+import mimetypes
 import sqlite3
 import threading
 import uuid
@@ -401,6 +404,14 @@ def init_db():
     ON announcements (game_id, sent_at)
     ''')
 
+    # Every poll of a game reads its teams, players, bases and capture timeline,
+    # and without these each of those reads is a scan of the whole table - one
+    # that grows with every game the deployment has run inside the retention
+    # window, and runs once per player every five seconds
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_teams_game ON teams (game_id)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_bases_game ON bases (game_id)')
+    cursor.execute('CREATE INDEX IF NOT EXISTS idx_players_team ON players (team_id)')
+
     # Site-wide settings a site administrator can change at runtime, so the
     # deployment does not have to be restarted to correct something like the
     # published abuse-reporting address
@@ -513,6 +524,12 @@ def init_db():
             SELECT id, base_id, team_id, capture_time FROM captures_old
         ''')
         cursor.execute('DROP TABLE captures_old')
+
+    # After the migration above, which recreates the table without it
+    cursor.execute('''
+    CREATE INDEX IF NOT EXISTS idx_captures_base_time
+    ON captures (base_id, capture_time)
+    ''')
 
     conn.commit()
     conn.close()
@@ -1581,22 +1598,27 @@ def get_game(game_id):
     teams_data = cursor.fetchall()
     teams = []
 
+    # Every player in the game with their names, in one read rather than one
+    # per team
+    cursor.execute('''
+    SELECT p.id, p.team_id, p.name, p.join_time FROM players p
+    JOIN teams t ON t.id = p.team_id
+    WHERE t.game_id = ?
+    ORDER BY p.join_time ASC
+    ''', (game_id,))
+    players_by_team = {}
+    for player in cursor.fetchall():
+        players_by_team.setdefault(player['team_id'], []).append({
+            'id': player['id'],
+            'name': player['name'],
+            'joinTime': player['join_time']
+        })
+
+    scores = calculate_game_scores(cursor, game)
+
     for team in teams_data:
-        # Get players with their names
-        cursor.execute('SELECT id, name, join_time FROM players WHERE team_id = ? ORDER BY join_time ASC', (team['id'],))
-        players_data = cursor.fetchall()
-
-        players = []
-        for player in players_data:
-            players.append({
-                'id': player['id'],
-                'name': player['name'],
-                'joinTime': player['join_time']
-            })
-
-
-        # Calculate team score (fixed logic)
-        team_score = calculate_team_score(cursor, team['id'], game)
+        players = players_by_team.get(team['id'], [])
+        team_score = scores.get(team['id'], 0)
 
         team_payload = {
             'id': team['id'],
@@ -1704,13 +1726,12 @@ def get_game(game_id):
 
     return jsonify(payload)
 
-# Helper function to calculate team score
-def calculate_team_score(cursor, team_id, game):
-    total_score = 0
-
-    # Get all bases for this game (including deleted ones)
-    cursor.execute('SELECT id, deleted_at FROM bases WHERE game_id = ?', (game['id'],))
-    bases = cursor.fetchall()
+# Every team's score in a game, as {team_id: score}. Worked out in one pass over
+# the game's capture timeline, rather than once per team: a game poll needs the
+# whole scoreboard, and asking per team per base cost a query for every pair on
+# every poll from every player.
+def calculate_game_scores(cursor, game):
+    scores = {}
 
     # Calculate current time or end time if game is over
     current_time = game['end_time'] if game['status'] == 'ended' else int(time.time())
@@ -1729,9 +1750,11 @@ def calculate_team_score(cursor, team_id, game):
     # Get the points interval from game settings
     points_interval = game['points_interval_seconds']
 
-    # For each base, calculate points earned by this team
-    for base in bases:
-        base_id = base['id']
+    # When each base stops scoring, for every base in the game (including
+    # deleted ones)
+    cursor.execute('SELECT id, deleted_at FROM bases WHERE game_id = ?', (game['id'],))
+    base_end_times = {}
+    for base in cursor.fetchall():
         deleted_at = base['deleted_at']
 
         # Skip bases deleted at or before game start - they score no points at all
@@ -1739,49 +1762,61 @@ def calculate_team_score(cursor, team_id, game):
             continue
 
         # Scoring stops at the deletion time, otherwise at current/end time
-        base_end_time = min(deleted_at, current_time) if deleted_at is not None else current_time
+        base_end_times[base['id']] = min(deleted_at, current_time) if deleted_at is not None else current_time
 
-        # Get all captures for this base in chronological order
-        cursor.execute('''
-        SELECT team_id, capture_time FROM captures
-        WHERE base_id = ?
-        ORDER BY capture_time ASC
-        ''', (base_id,))
-        captures = cursor.fetchall()
+    # The whole capture timeline, grouped by base in chronological order.
+    # rowid breaks a tie between two captures in the same second, in the order
+    # they were recorded.
+    cursor.execute('''
+    SELECT c.base_id, c.team_id, c.capture_time FROM captures c
+    JOIN bases b ON b.id = c.base_id
+    WHERE b.game_id = ?
+    ORDER BY c.base_id, c.capture_time ASC, c.rowid ASC
+    ''', (game['id'],))
+    captures_by_base = {}
+    for capture in cursor.fetchall():
+        captures_by_base.setdefault(capture['base_id'], []).append(capture)
 
-        # Calculate points for each period the team owned the base
+    for base_id, captures in captures_by_base.items():
+        base_end_time = base_end_times.get(base_id)
+        if base_end_time is None:
+            continue
+
+        # Each capture holds the base until the next one, or until the base
+        # stops scoring. A NULL team is a neutralisation, which scores nobody.
         for i, capture in enumerate(captures):
-            # If this is a capture by our team
-            if capture['team_id'] == team_id:
-                start_time = capture['capture_time']
+            team_id = capture['team_id']
+            if team_id is None:
+                continue
 
-                # Figure out when this team's control ended
-                if i < len(captures) - 1:
-                    end_time = captures[i + 1]['capture_time']
-                else:
-                    end_time = base_end_time
+            if i < len(captures) - 1:
+                end_time = captures[i + 1]['capture_time']
+            else:
+                end_time = base_end_time
 
-                # Ensure we don't count beyond the base deletion time;
-                # captures after the cutoff contribute nothing rather than negative points
-                end_time = min(end_time, base_end_time)
+            # Ensure we don't count beyond the base deletion time;
+            # captures after the cutoff contribute nothing rather than negative points
+            end_time = min(end_time, base_end_time)
 
-                # Calculate points using configurable interval
-                duration = max(0, end_time - start_time)
-                points = duration // points_interval
-                total_score += points
+            # Calculate points using configurable interval
+            duration = max(0, end_time - capture['capture_time'])
+            scores[team_id] = scores.get(team_id, 0) + duration // points_interval
 
     # Bonus round: points for each collected base the host has confirmed
     # returned. returned_at can only be set during a bonus round, so this is
     # safe to count unconditionally.
     if game['bonus_points_per_base']:
         cursor.execute('''
-        SELECT COUNT(*) FROM bases
-        WHERE game_id = ? AND collected_by_team_id = ? AND returned_at IS NOT NULL
-          AND deleted_at IS NULL
-        ''', (game['id'], team_id))
-        total_score += cursor.fetchone()[0] * game['bonus_points_per_base']
+        SELECT collected_by_team_id, COUNT(*) AS returned FROM bases
+        WHERE game_id = ? AND collected_by_team_id IS NOT NULL
+          AND returned_at IS NOT NULL AND deleted_at IS NULL
+        GROUP BY collected_by_team_id
+        ''', (game['id'],))
+        for row in cursor.fetchall():
+            team_id = row['collected_by_team_id']
+            scores[team_id] = scores.get(team_id, 0) + row['returned'] * game['bonus_points_per_base']
 
-    return total_score
+    return scores
 
 # Start game
 @app.route('/api/games/<game_id>/start', methods=['POST'])
@@ -1938,7 +1973,8 @@ def begin_bonus_round(cursor, game, start_time):
     if not per_base:
         cursor.execute('SELECT id FROM teams WHERE game_id = ?', (game['id'],))
         team_ids = [row['id'] for row in cursor.fetchall()]
-        scores = [calculate_team_score(cursor, team_id, game) for team_id in team_ids]
+        game_scores = calculate_game_scores(cursor, game)
+        scores = [game_scores.get(team_id, 0) for team_id in team_ids]
 
         cursor.execute('''
         SELECT COUNT(*) FROM bases WHERE game_id = ? AND deleted_at IS NULL
@@ -2300,12 +2336,13 @@ def join_game(game_id):
 
     # Rank teams by the configured metric, breaking ties randomly
     ranked = []
+    scores = calculate_game_scores(cursor, game) if join_method != 'fewest_players' else {}
     for team in teams:
         if join_method == 'fewest_players':
             cursor.execute('SELECT COUNT(*) FROM players WHERE team_id = ?', (team['id'],))
             metric = cursor.fetchone()[0]
         else:  # lowest_points
-            metric = calculate_team_score(cursor, team['id'], game)
+            metric = scores.get(team['id'], 0)
         ranked.append((metric, team))
 
     lowest = min(metric for metric, _ in ranked)
@@ -2813,14 +2850,14 @@ def get_scores(game_id):
     teams_data = cursor.fetchall()
 
     scores = []
+    game_scores = calculate_game_scores(cursor, game)
 
     for team in teams_data:
         # Count players
         cursor.execute('SELECT COUNT(*) FROM players WHERE team_id = ?', (team['id'],))
         player_count = cursor.fetchone()[0]
 
-        # Calculate team score
-        team_score = calculate_team_score(cursor, team['id'], game)
+        team_score = game_scores.get(team['id'], 0)
 
         scores.append({
             'id': team['id'],
@@ -4153,6 +4190,7 @@ def build_game_export(cursor, game):
             'last_position': last_position
         })
 
+    final_scores = calculate_game_scores(cursor, game)
     cursor.execute('SELECT * FROM teams WHERE game_id = ? ORDER BY name ASC', (game_id,))
     teams = []
     for team in cursor.fetchall():
@@ -4160,7 +4198,7 @@ def build_game_export(cursor, game):
             'id': team['id'],
             'name': team['name'],
             'color': team['color'],
-            'final_score': calculate_team_score(cursor, team['id'], game),
+            'final_score': final_scores.get(team['id'], 0),
             'players': players_by_team.get(team['id'], [])
         })
 
@@ -4653,6 +4691,71 @@ def render_index():
 def api_not_found(path):
     return jsonify({'error': 'Not found'}), 404
 
+# A year: the longest lifetime caches honour. A versioned asset URL never
+# names different content, so there is nothing to revalidate.
+VERSIONED_ASSET_MAX_AGE = 365 * 24 * 60 * 60
+
+# Text assets worth compressing. Players load the app over mobile data, and the
+# scripts and stylesheets shrink to around a quarter of their size; the images
+# are compressed already.
+COMPRESSIBLE_SUFFIXES = ('.js', '.css', '.html', '.svg', '.json')
+
+# Compressed copies, keyed on the file's path and invalidated by its
+# modification time, so each file is compressed once per deploy rather than on
+# every request for it
+_compressed_assets = {}
+
+
+def compressed_asset(full_path):
+    """The gzip-compressed bytes of a static file, and its modification time."""
+    mtime = os.path.getmtime(full_path)
+    cached = _compressed_assets.get(full_path)
+    if cached and cached[0] == mtime:
+        return cached[1], mtime
+
+    with open(full_path, 'rb') as f:
+        # mtime=0 keeps the output identical for identical input
+        body = gzip.compress(f.read(), compresslevel=6, mtime=0)
+    _compressed_assets[full_path] = (mtime, body)
+    return body, mtime
+
+
+def serve_static_asset(path):
+    full_path = safe_join(app.static_folder, path)
+    if (full_path and os.path.isfile(full_path) and
+            path.endswith(COMPRESSIBLE_SUFFIXES) and 'gzip' in request.accept_encodings):
+        body, mtime = compressed_asset(full_path)
+        response = Response(
+            body, mimetype=mimetypes.guess_type(path)[0] or 'application/octet-stream')
+        response.headers['Content-Encoding'] = 'gzip'
+        response.last_modified = mtime
+        # Weak: equivalent to the uncompressed file, not byte-identical to it
+        response.set_etag('%x-%x-gz' % (int(mtime), len(body)), weak=True)
+        # Revalidated before use, as send_from_directory's responses are
+        response.cache_control.no_cache = True
+        response = response.make_conditional(request)
+    else:
+        response = send_from_directory(app.static_folder, path)
+
+    # The same URL answers compressed or not depending on the request
+    if path.endswith(COMPRESSIBLE_SUFFIXES):
+        response.vary.add('Accept-Encoding')
+
+    # The shell stamps every asset URL it names with ?v=, and a deploy changes
+    # the stamp, so a stamped URL can be cached for good. Without this the
+    # browser revalidates every script and stylesheet on every page load - a
+    # round trip each on mobile data, and on a host answering one request at a
+    # time, a queue. Only the current stamp earns it: a request carrying a
+    # stamp this server does not recognise is not promised anything.
+    if request.args.get('v') and request.args.get('v') == asset_version():
+        response.cache_control.no_cache = None
+        response.cache_control.public = True
+        response.cache_control.max_age = VERSIONED_ASSET_MAX_AGE
+        response.cache_control.immutable = True
+
+    return response
+
+
 # Serve static files
 @app.route('/', defaults={'path': ''})
 @app.route('/<path:path>')
@@ -4664,9 +4767,9 @@ def serve(path):
         if os.path.isdir(app.static_folder + '/' + path):
             index = path.rstrip('/') + '/index.html'
             if os.path.exists(app.static_folder + '/' + index):
-                return send_from_directory(app.static_folder, index)
+                return serve_static_asset(index)
             return render_index()
-        return send_from_directory(app.static_folder, path)
+        return serve_static_asset(path)
     else:
         return render_index()
 

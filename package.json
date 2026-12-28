@@ -5,7 +5,8 @@
   "description": "Build tooling for QR Conquest's vendored front-end assets. The app itself is served straight from static/ and needs none of this at runtime.",
   "scripts": {
     "build:css": "tailwindcss -c tools/tailwind.config.js -i tools/tailwind.src.css -o static/libs/tailwind.css --minify",
-    "vendor": "node tools/vendor-assets.js && npm run build:css"
+    "build:icons": "node tools/build-icons.js",
+    "vendor": "node tools/vendor-assets.js && npm run build:css && npm run build:icons"
   },
   "devDependencies": {
     "leaflet": "1.9.4",

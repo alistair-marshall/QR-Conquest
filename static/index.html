@@ -69,9 +69,31 @@
        See tools/vendor-assets.js and "Front-end libraries" in the README. -->
   <link rel="stylesheet" href="/libs/tailwind.css"/>
   <link rel="stylesheet" href="/libs/leaflet.css"/>
-  <!-- Lucide Icons -->
-  <script src="/libs/lucide.min.js"></script>
-  <script src="/libs/leaflet.js"></script>
+  <link rel="stylesheet" href="site.css"/>
+  <!-- Every script from here on is deferred: they all download in parallel
+       while the page is parsed, then run in the order written here, before
+       DOMContentLoaded. Loading them one after another cost a round trip per
+       file before the app could start, and a script in the head held up the
+       first paint until it had arrived. -->
+  <script>
+    // A script that fails to load stops the app from starting, rather than
+    // letting it start without one of its parts. The failure can land before
+    // the body has been parsed, so it is shown once the page is ready.
+    window.QRC_FAILED_SCRIPTS = [];
+    window.scriptLoadFailed = function(script) {
+      var src = script.getAttribute('src');
+      console.error('Failed to load ' + src);
+      window.QRC_FAILED_SCRIPTS.push(src);
+    };
+  </script>
+  <!-- Lucide Icons - just the ones the app uses; see tools/build-icons.js -->
+  <script src="/libs/lucide-icons.js" defer onerror="scriptLoadFailed(this)"></script>
+  <script src="/libs/leaflet.js" defer onerror="scriptLoadFailed(this)"></script>
+  <script src="notification.js" defer onerror="scriptLoadFailed(this)"></script>
+  <script src="core.js" defer onerror="scriptLoadFailed(this)"></script>
+  <script src="ui.js" defer onerror="scriptLoadFailed(this)"></script>
+  <script src="host.js" defer onerror="scriptLoadFailed(this)"></script>
+  <script src="site-admin.js" defer onerror="scriptLoadFailed(this)"></script>
   <script>
     // Add comprehensive error handling
     window.onerror = function(msg, url, line, col, error) {
@@ -91,7 +113,6 @@
     // Add detailed logging for debugging
     console.log('Document loaded, waiting for DOM content to load');
   </script>
-  <link rel="stylesheet" href="site.css"/>
 </head>
 <body class="bg-gray-100">
   <div id="error-container" style="display: none;" class="max-w-md mx-auto mt-4"></div>
@@ -105,42 +126,27 @@
     </div>
   </div>
 
-  <!-- Load app js after DOM content is loaded -->
 <script>
+  // The deferred scripts in the head have all run by the time this fires.
+  // Initialization must not start earlier: the QR flow triggered there can
+  // finish (and try to render pages such as the host panel) before host.js
+  // and site-admin.js have run, which crashes the render and leaves the page
+  // blank.
   document.addEventListener('DOMContentLoaded', function() {
-    console.log('DOM content loaded, loading app JavaScript files');
-
-    // Function to load scripts in sequence
-    function loadScript(src, callback) {
-      var script = document.createElement('script');
-      script.src = window.assetUrl(src);
-      script.onload = callback;
-      script.onerror = function() {
-        console.error('Failed to load ' + src);
-        document.getElementById('error-container').innerHTML = `
-          <div class="p-4 bg-red-100 text-red-700 rounded-md">
-            <h3 class="font-bold">Script Loading Error</h3>
-            <p>Failed to load ${src}</p>
-          </div>
-        `;
-        document.getElementById('error-container').style.display = 'block';
-      };
-      document.body.appendChild(script);
+    if (window.QRC_FAILED_SCRIPTS.length) {
+      var container = document.getElementById('error-container');
+      window.QRC_FAILED_SCRIPTS.forEach(function(src) {
+        var message = document.createElement('div');
+        message.className = 'p-4 bg-red-100 text-red-700 rounded-md';
+        message.innerHTML = '<h3 class="font-bold">Script Loading Error</h3><p></p>';
+        message.querySelector('p').textContent = 'Failed to load ' + src;
+        container.appendChild(message);
+      });
+      container.style.display = 'block';
+      return;
     }
-
-    // Load scripts in sequence, ensuring dependencies are respected
-		loadScript('notification.js', function() {
-			loadScript('core.js', function() {
-				loadScript('ui.js', function() {
-					loadScript('host.js', function() {
-            loadScript('site-admin.js', function() {
-              console.log('All app scripts loaded successfully');
-              initializeApp();
-            });
-					});
-				});
-			});
-		});
+    console.log('All app scripts loaded successfully');
+    initializeApp();
   });
 
   // Initialize Lucide icons when the window loads
