@@ -13,7 +13,7 @@ it made so a person (or tools/capture-screenshots.py) can drive the result.
 It creates, through the ordinary API:
 
   - a host account, and a question bank of seven questions in two categories
-  - "Riverside Park Challenge": 3 teams, 6 bases, 8 players, 5 captures,
+  - "Meadows Challenge": 3 teams, 6 bases, 8 players, 5 captures,
     one host announcement, a last known position per player, bonus round armed
   - "Quiz Trail: Nature and History": 2 teams, 3 bases, quiz capture on
 
@@ -115,7 +115,7 @@ def build_main_game(api, host, centre, phone):
     lat, lng = centre
 
     game_id = api("POST", "/api/games", {
-        "host_id": host["id"], "name": "Riverside Park Challenge",
+        "host_id": host["id"], "name": "Meadows Challenge",
         "capture_radius_meters": 25, "points_interval_seconds": 15,
         "bonus_round_enabled": True, "host_phone": phone,
     })["game_id"]
@@ -293,7 +293,7 @@ def main():
 
     print(f"Host:        {host['name']}")
     print(f"  enrol at   {api.base_url}/?id={host['qr_code']}")
-    print(f"Game:        {main_game['id']}  (Riverside Park Challenge)")
+    print(f"Game:        {main_game['id']}  (Meadows Challenge)")
     for team in main_game["teams"]:
         print(f"  join {team['name']:<13} {api.base_url}/?id={team['qr']}")
     print(f"Quiz game:   {quiz_game['id']}  (Quiz Trail: Nature and History)")

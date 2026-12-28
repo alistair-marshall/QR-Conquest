@@ -39,8 +39,8 @@ matters when you are standing at a base waiting for a capture to register.
 
 ![Scoreboard, map with bases, and the scan button](images/player-game.png)
 
-*Map tiles are left out of the screenshots in these pages. In play, the bases
-and your own position sit on top of an OpenStreetMap backdrop.*
+*Map data in these screenshots ©
+[OpenStreetMap contributors](https://www.openstreetmap.org/copyright).*
 
 - **Scoreboard** - every team and its current score, updated as the game runs.
 - **Map** - each base as a circle in the colour of the team that holds it, grey

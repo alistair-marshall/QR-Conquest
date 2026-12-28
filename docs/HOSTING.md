@@ -53,7 +53,7 @@ From the host panel, fill in **Create New Game**: a name, and any settings you
 want to change from their defaults. The name is how the game is identified
 everywhere you and your players see it.
 
-![The host panel's list of games, one active and one finished](images/host-games.png)
+![The host panel's list of games, both active](images/host-games.png)
 
 Everything except the game name can be changed later, until the phase that locks
 it in - so it is fine to create the game and tune the settings once you see how
@@ -82,8 +82,8 @@ rather than back at the gate.
 
 ![Base management: the map, and each base with its owner and coordinates](images/host-bases.png)
 
-*Map tiles are left out of the screenshots in these pages; in play the circles
-and pins sit on an OpenStreetMap backdrop.*
+*Map data in these screenshots ©
+[OpenStreetMap contributors](https://www.openstreetmap.org/copyright).*
 
 - Bases appear on the map immediately, for you and for everyone in the game.
 - **Edit** renames a base or corrects its position.
