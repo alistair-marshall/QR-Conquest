@@ -20,10 +20,10 @@ Pass one or more shot names to capture only those - `--only player-game
 host-panel` - and remember that a shot from a later phase still runs the
 transitions ahead of it.
 
-Map tiles are blocked by default, which is why the committed screenshots have
-no backdrop: the pages that show a map say so, and a blocked tile keeps the
-images identical whatever OpenStreetMap looks like this month. Pass --tiles to
-let them load.
+Map tiles are loaded from OpenStreetMap, so this needs an internet connection.
+Pass --no-tiles to block them - for working offline, or to compare two runs
+without the map itself having changed between them. The committed screenshots
+have the map in.
 """
 
 import argparse
@@ -172,7 +172,7 @@ def shot_host(s, wanted):
         const cards = [...document.querySelectorAll('#host-games-list *')]
             .filter(el => el.textContent.includes(name) && el.querySelector('button'));
         cards[cards.length - 1].querySelector('button').click();
-    }""", "Riverside Park Challenge")
+    }""", "Meadows Challenge")
     page.wait_for_timeout(3500)
     if "host-panel" in wanted:
         s.save(page, "host-panel", height=844)
@@ -237,7 +237,7 @@ def shot_generator(s):
 
 def shot_bonus_host(s):
     context, page = s.page()
-    s.open_host_panel(page, "Riverside Park Challenge")
+    s.open_host_panel(page, "Meadows Challenge")
     s.save_section(page, "host-bonus", "game-control", 720)
     context.close()
 
@@ -338,8 +338,8 @@ def main():
                         default=os.environ.get("PLAYWRIGHT_CHROMIUM"),
                         help="path to a Chromium binary, if Playwright's own "
                              "download is not where it expects")
-    parser.add_argument("--tiles", action="store_true",
-                        help="let OpenStreetMap tiles load into the maps")
+    parser.add_argument("--no-tiles", action="store_true",
+                        help="block OpenStreetMap tiles, leaving maps blank")
     parser.add_argument("--only", nargs="+", metavar="SHOT",
                         help="capture only these: " + ", ".join(ALL_SHOTS))
     args = parser.parse_args()
@@ -366,7 +366,7 @@ def main():
     launch = {"executable_path": args.chromium} if args.chromium else {}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(**launch)
-        shooter = Shooter(browser, seed, args.out, not args.tiles)
+        shooter = Shooter(browser, seed, args.out, args.no_tiles)
 
         for index, (phase, shots) in enumerate(PHASES):
             if index > last_phase:

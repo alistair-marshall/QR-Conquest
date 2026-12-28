@@ -322,8 +322,14 @@ SITE_ADMIN_PASSWORD=devpass python tools/capture-screenshots.py
 It writes all seventeen under the names the documentation expects, moving the
 game into its bonus round and ending the quiz game partway through to reach the
 states the later shots need. Re-seed a fresh database before running it again.
-`--only <shot>` re-takes one, and `--tiles` lets OpenStreetMap load into the
-maps, which the committed images deliberately leave out.
+`--only <shot>` re-takes one. The maps load their tiles from OpenStreetMap, so
+this needs an internet connection; `--no-tiles` leaves the maps blank instead.
+
+Start the server with `ABUSE_CONTACT_EMAIL=abuse@example.org` set as well, or
+the **Report abuse** link the documentation describes will be missing from the
+images. To use a browser that is already installed rather than Playwright's
+download, skip `playwright install` and pass its path with `--chromium` - Chrome
+and Edge both work.
 
 If you change a screen the documentation illustrates, re-take its screenshot in
 the same commit. That is the whole reason the script is in the repository.
