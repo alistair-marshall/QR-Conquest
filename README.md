@@ -554,8 +554,8 @@ it reads on a light or a dark background equally well.
 
 `static/icons/icon.svg` is the source; `tools/generate-icon.py` draws it
 (`pip install segno`). The two PNGs are rendered from that SVG on a
-`#F5F3FF` field, sized so the keep stays inside a maskable icon's safe zone -
-the recipe is in the script's docstring.
+`#F5F3FF` field, sized and centred so the logo fills the round mask Android
+crops a maskable icon to - the recipe is in the script's docstring.
 
 ### QR Code System
 - **Host Authentication**: Unique secret links for host authentication
