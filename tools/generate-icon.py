@@ -18,11 +18,18 @@ gold rather than white.
 
     pip install segno && python3 tools/generate-icon.py
 
-The two PNGs beside it are rendered from this SVG rather than drawn again:
-put the SVG in a page with `background:#F5F3FF` and `img{height:76vh}` - the
-76% keeps the keep inside a maskable icon's safe zone - screenshot it square
-at twice the size in any headless browser, and downsample to 512 and 192.
+The two PNGs beside it are rendered from the same drawing rather than drawn
+again. Pass a path to also write the square field they are taken from:
+
+    python3 tools/generate-icon.py /tmp/field.svg
+
+then screenshot that at 1024x1024 in any headless browser and downsample to
+512 and 192. The field centres the circle through the keep's bottom corners
+and the top of the flagpole, not the drawing's bounding box, so the logo
+fills the round mask Android crops a maskable icon to.
 """
+
+import sys
 
 import segno
 
@@ -36,12 +43,14 @@ MODULE = "#FAF5FF"       # purple-50, the QR's "dark" modules
 GOLD = "#F59E0B"         # amber-500
 GOLD_LIGHT = "#FBBF24"   # amber-400
 GATE = "#3B0764"         # purple-950
+FIELD = "#F5F3FF"        # violet-50, behind the PNGs
 
 # --- geometry ----------------------------------------------------------
-W, H = 448, 600
+W, H = 448, 635
 WALL = 12                      # wall thickness, stroked on the outline
-BODY = (24, 176, 424, 576)     # keep: left, top, right, bottom
-TURRET_TOP = 96
+BODY = (24, 211, 424, 611)     # keep: left, top, right, bottom
+TURRET_TOP = 131
+FLAG_TOP = 18                  # top of the pole, well clear of the turrets
 TURRET_W, TURRET_GAP = 108, 38  # 3 * 108 + 2 * 38 = 400, the keep's width
 
 M = 14                          # QR module size
@@ -55,6 +64,13 @@ GATE_X = QR_X + GATE_COL * M
 GATE_W = GATE_COLS * M
 GATE_Y = QR_Y + GATE_ROW * M
 GATE_BOTTOM = BODY[3] - WALL / 2
+
+# The PNG field. Android's round mask shows a circle 72/108 of the adaptive
+# icon, which is about 87% of a maskable image's width; the logo's circle
+# takes 84%, just inside it. The scale makes a QR module exactly 18px, so no
+# hairlines show between neighbouring modules.
+FIELD_SIZE = 1024
+FIELD_SCALE = 18 / M
 
 
 def num(v):
@@ -167,11 +183,12 @@ def flag():
     """Pole and pennant, drawn behind the keep so the pole rises out of it."""
     cx = (BODY[0] + BODY[2]) / 2
     return "\n    ".join([
-        f'<rect x="{num(cx - 6)}" y="30" width="12" height="{num(BODY[1] - 30)}"'
+        f'<rect x="{num(cx - 6)}" y="{num(FLAG_TOP)}" width="12" height="{num(BODY[1] - FLAG_TOP)}"'
         f' rx="6" fill="{RIM}"/>',
-        f'<path d="M {num(cx + 4)},34 L {num(cx + 104)},62 '
-        f'L {num(cx + 4)},90 Z" fill="{GOLD}"/>',
-        f'<circle cx="{num(cx + 40)}" cy="62" r="11" fill="{KEEP_BOTTOM}"/>',
+        f'<path d="M {num(cx + 4)},{num(FLAG_TOP + 4)} '
+        f'L {num(cx + 104)},{num(FLAG_TOP + 32)} '
+        f'L {num(cx + 4)},{num(FLAG_TOP + 60)} Z" fill="{GOLD}"/>',
+        f'<circle cx="{num(cx + 40)}" cy="{num(FLAG_TOP + 32)}" r="11" fill="{KEEP_BOTTOM}"/>',
     ])
 
 
@@ -217,7 +234,32 @@ def build():
 """
 
 
+def build_field():
+    """The logo on its square field, centred for a round mask."""
+    bottom = BODY[3] + WALL / 2
+    half = (BODY[2] - BODY[0] + WALL) / 2
+    # Circle through both bottom corners and the top of the flagpole.
+    height = bottom - FLAG_TOP
+    radius = (height ** 2 + half ** 2) / (2 * height)
+    x = FIELD_SIZE / 2 - W / 2 * FIELD_SCALE
+    y = FIELD_SIZE / 2 - (FLAG_TOP + radius) * FIELD_SCALE
+    # Land the module grid on whole pixels.
+    y = round(y + QR_Y * FIELD_SCALE) - QR_Y * FIELD_SCALE
+    logo = build().replace(
+        'width="100%" height="100%"',
+        f'x="{x:.4f}" y="{y:.4f}" width="{W * FIELD_SCALE:.4f}" '
+        f'height="{H * FIELD_SCALE:.4f}"')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{FIELD_SIZE}" '
+            f'height="{FIELD_SIZE}">\n'
+            + rect(0, 0, FIELD_SIZE, FIELD_SIZE, FIELD) + "\n"
+            + logo + "</svg>\n")
+
+
 if __name__ == "__main__":
     with open(OUT, "w") as fh:
         fh.write(build())
     print(f"wrote {OUT}")
+    if len(sys.argv) > 1:
+        with open(sys.argv[1], "w") as fh:
+            fh.write(build_field())
+        print(f"wrote {sys.argv[1]}")
