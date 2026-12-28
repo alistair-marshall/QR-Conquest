@@ -3,7 +3,7 @@
 A GPS-based team capture game played with printed QR codes. Teams race around a
 park, a campus or a town centre, scan the codes they find, and score points for
 every minute they hold a base. Everything runs in the phone's browser - there is
-no app to install and nothing for a player to type.
+no native app to install and nothing for a player to type.
 
 It is built for children to play, at schools, youth groups and family events, so
 a lot of work has gone into holding as little about them as a game can. There
